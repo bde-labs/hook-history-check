@@ -1,0 +1,74 @@
+import re
+from typing import List, NamedTuple, Tuple
+from .history import Commit
+
+
+class Finding(NamedTuple):
+    commit_index: int
+    kind: str
+    path: str
+    line: int
+    text: str
+
+
+ORDER = ['hook-added', 'hidden-run', 'hidden-file', 'transient', 'unreadable-diff']
+HOOK = re.compile(r'"(preinstall|install|postinstall|prepare|preprepare|postprepare|prepublish)"\s*:')
+DOT = re.compile(r'\A\.[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:sh|js|cjs|mjs)\Z')
+
+
+def _display(path: str) -> str:
+    return path[:100].encode('unicode_escape').decode('ascii') + ('...' if len(path) > 100 else '')
+
+
+def _normal(text: str) -> str:
+    return text.strip().removesuffix(',').strip()
+
+
+def analyze(commits: List[Commit]) -> List[Finding]:
+    findings = []  # type: List[Finding]
+    items = []  # type: List[Tuple[Finding, str, Tuple[str, ...]]]
+    for index, commit in enumerate(commits):
+        for file in commit.files:
+            if not file.readable or file.content_unreadable:
+                findings.append(Finding(index, 'unreadable-diff', '', 0, commit.hash + ': unreadable-diff: some diff content could not be inspected'))
+            if not file.readable:
+                continue
+            path = _display(file.path)
+            parts = file.path.split('/')
+            package = parts[-1] == 'package.json' and 'node_modules' not in parts
+            if package:
+                for line, value in file.added:
+                    messages = []  # type: List[Tuple[str, str]]
+                    hook = HOOK.search(value)
+                    if hook:
+                        messages.append(('hook-added', 'added "' + hook.group(1) + '" line'))
+                    words = re.split(r'''[\s"',;&|()]+''', value)
+                    if any(DOT.match(word.split('/')[-1]) for word in words if word):
+                        messages.append(('hidden-run', 'added line runs a dot-named local file'))
+                    if re.search(r'>\s*/dev/null\s+2>&1|&>\s*/dev/null', value):
+                        messages.append(('hidden-run', 'added line sends all output to /dev/null'))
+                    for kind, message in messages:
+                        finding = Finding(index, kind, file.path, line, '{}: {}: {}:{}: {}'.format(commit.hash, kind, path, line, message))
+                        findings.append(finding)
+                        items.append((finding, _normal(value), file.aliases))
+            name = parts[-1]
+            if file.new and name.startswith('.') and any(name.endswith(suffix) and len(name) > len(suffix) for suffix in ('.sh', '.js', '.cjs', '.mjs')):
+                finding = Finding(index, 'hidden-file', file.path, 0, '{}: hidden-file: {}: new file with a dot-name and a script suffix'.format(commit.hash, path))
+                findings.append(finding)
+                items.append((finding, '', file.aliases))
+    for item, normalized, aliases in items:
+        for later in commits[item.commit_index + 1:]:
+            matches = [file for file in later.files if file.readable and
+                       (file.path == item.path or file.path in aliases or item.path in file.aliases or
+                        any(alias in file.aliases for alias in aliases)) and
+                       (file.deleted if item.kind == 'hidden-file' else
+                        any(_normal(value) == normalized for value in file.removed) and
+                        not any(_normal(value) == normalized for _, value in file.added))]
+            if matches:
+                location = _display(item.path) + (':' + str(item.line) if item.kind != 'hidden-file' else '')
+                certain = not aliases and any(file.path == item.path and not file.aliases for file in matches)
+                removal = 'was removed' if certain else 'may have been removed'
+                text = '{}: transient: {} {} {} again in {}'.format(commits[item.commit_index].hash, item.kind, location, removal, later.hash)
+                findings.append(Finding(item.commit_index, 'transient', item.path, item.line, text))
+                break
+    return sorted(findings, key=lambda item: (item.commit_index, ORDER.index(item.kind), item.path, item.line, item.text))
