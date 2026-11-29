@@ -1,5 +1,7 @@
-# hook-history-check
+# Hook history check
 
-Open-source tool published by BDE.
+Run `python3 -B -m hook_history_check FILE` from this directory. Use `-` for standard input. The input is a `git log -p --reverse` history or a unified diff. The tool reads only the history supplied, and never runs git, npm, or scripts. Samples are synthetic only.
 
-From this folder, `bash check` runs the tests.
+This is decision support only. A new `prepare` hook, such as one for Git hooks tooling, can be legitimate. A dependency literally named like a hook key (npm has a package named `install`) is a false positive. Keys written with JSON escapes such as `"post\u0069nstall"` and values that build a file name at run time are not seen. Renames and copies are not read as new files. Combined merge diffs are reported as unreadable. Whether pnpm and Yarn run the root project's own hooks exactly as npm does was not checked.
+
+Exit codes: 0 means no signals, 1 means findings, and 2 means an input or usage error.

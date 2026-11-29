@@ -1,0 +1,55 @@
+commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Author: Sample Dev <sample-contact>
+Date:   Mon Nov 2 10:00:00 2026 +0000
+
+    bump a dependency
+
+diff --git a/package.json b/package.json
+index 1111111..2222222 100644
+--- a/package.json
++++ b/package.json
+@@ -4,7 +4,7 @@
+   "scripts": {
+     "test": "node --test",
+     "lint": "eslint ."
+   },
+   "dependencies": {
+-    "left-pad-sample": "^1.0.0"
++    "left-pad-sample": "^1.1.0"
+   }
+commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+Author: Sample Dev <sample-contact>
+Date:   Mon Nov 2 10:00:00 2026 +0000
+
+    add ignore file and change the test script
+
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,1 @@
++node_modules
+diff --git a/package.json b/package.json
+index 1111111..2222222 100644
+--- a/package.json
++++ b/package.json
+@@ -4,3 +4,3 @@
+   "scripts": {
+-    "test": "node --test",
++    "test": "node --test --test-reporter=spec",
+     "lint": "eslint ."
+commit cccccccccccccccccccccccccccccccccccccccc
+Author: Sample Dev <sample-contact>
+Date:   Mon Nov 2 10:00:00 2026 +0000
+
+    notes
+
+diff --git a/README.md b/README.md
+index 1111111..2222222 100644
+--- a/README.md
++++ b/README.md
+@@ -1,2 +1,3 @@
+ # Sample
++More notes.
+ text
