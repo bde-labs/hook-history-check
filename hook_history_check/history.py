@@ -1,0 +1,218 @@
+import re
+from datetime import datetime, timezone
+from typing import List, NamedTuple, Optional, Tuple
+from .load import InputError
+
+
+class FileDiff(NamedTuple):
+    path: str
+    readable: bool
+    new: bool
+    deleted: bool
+    added: List[Tuple[int, str]]
+    removed: List[str]
+    aliases: Tuple[str, ...] = ()
+    content_unreadable: bool = False
+    new_lines: Tuple[Tuple[int, str, bool], ...] = ()
+
+
+class Commit(NamedTuple):
+    hash: str
+    files: List[FileDiff]
+    parents: Optional[Tuple[str, ...]] = None
+
+
+def _epoch_header(line: str) -> bool:
+    """Recognize the epoch timestamp used by diff -N for a missing file."""
+    if '\t' not in line:
+        return False
+    try:
+        timestamp = line.split('\t', 1)[1].strip()
+        match = re.fullmatch(r'([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]+))?\s*([+-][0-9]{2}:?[0-9]{2})', timestamp)
+        if not match or (match.group(2) and any(char != '0' for char in match.group(2))):
+            return False
+        stamp = datetime.strptime(match.group(1) + match.group(3), '%Y-%m-%d %H:%M:%S%z')
+        return stamp.tzinfo is not None and stamp.astimezone(timezone.utc) == datetime(1970, 1, 1, tzinfo=timezone.utc)
+    except (ValueError, OverflowError):
+        return False
+
+
+def _file(lines: List[str]) -> FileDiff:
+    unreadable = FileDiff('', False, False, False, [], [])
+    recursive = (lines[0].startswith('diff ')
+                 and not lines[0].startswith(('diff --git ', 'diff --cc ', 'diff --combined ')))
+    if (recursive
+            and len(lines) >= 3 and lines[1].startswith('--- ') and lines[2].startswith('+++ ')):
+        lines = lines[1:]
+    git_header = lines[0].startswith('diff --git ')
+    if not git_header and not lines[0].startswith('--- '):
+        return unreadable
+    new = False
+    deleted = False
+    plus = None  # type: Optional[str]
+    minus = None  # type: Optional[str]
+    rename = None  # type: Optional[str]
+    old_epoch = new_epoch = False
+    content_unreadable = False
+    hunk = len(lines)
+    for i, line in enumerate(lines):
+        if line.startswith('@@'):
+            hunk = i
+            break
+        if (line == 'GIT binary patch'
+                or (line.startswith('Binary files ') and line.endswith(' differ'))):
+            # Neither suppressed diffs nor Git binary patches expose source lines.
+            content_unreadable = True
+            break
+        if line.startswith('new file mode'):
+            new = True
+        elif line.startswith('deleted file mode'):
+            deleted = True
+        elif line.startswith('+++ ') and plus is None:
+            plus = line[4:].split('\t', 1)[0]
+            new_epoch = _epoch_header(line)
+        elif line.startswith('--- ') and minus is None:
+            minus = line[4:].split('\t', 1)[0]
+            old_epoch = _epoch_header(line)
+        elif line.startswith('rename to ') and rename is None:
+            rename = line[10:]
+    path = None  # type: Optional[str]
+    aliases = ()  # type: Tuple[str, ...]
+    if not git_header:
+        if plus is None or minus is None:
+            return unreadable
+        new = minus == '/dev/null' or old_epoch
+        deleted = plus == '/dev/null' or new_epoch
+        path = (minus if deleted else plus)
+        git_style = minus.startswith('a/') and plus.startswith('b/') and minus[2:] == plus[2:]
+        if git_style:
+            path = path[2:]
+        elif not recursive and ((minus == '/dev/null' and plus.startswith('b/')) or
+                                (plus == '/dev/null' and minus.startswith('a/'))):
+            # The prefix may be Git's marker or a literal directory name.
+            aliases = (path[2:],)
+        if recursive and minus != '/dev/null' and plus != '/dev/null':
+            shared = []  # type: List[str]
+            for old_part, new_part in zip(reversed(minus.split('/')), reversed(plus.split('/'))):
+                if not old_part or old_part != new_part:
+                    break
+                shared.append(old_part)
+            if shared:
+                path = '/'.join(reversed(shared))
+    elif plus is not None and plus != '/dev/null':
+        if not plus.startswith('b/'):
+            return unreadable
+        path = plus[2:]
+    elif plus == '/dev/null' and minus is not None:
+        if not minus.startswith('a/'):
+            return unreadable
+        path = minus[2:]
+    elif rename is not None:
+        path = rename
+    else:
+        header = lines[0][len('diff --git '):]
+        if header.startswith('a/') and len(header) >= 5 and (len(header) - 5) % 2 == 0:
+            length = (len(header) - 5) // 2
+            if header[length + 2:length + 5] == ' b/' and header[2:length + 2] == header[length + 5:]:
+                path = header[2:length + 2]
+    if not path or path.startswith('"'):
+        return unreadable
+    added = []  # type: List[Tuple[int, str]]
+    removed = []  # type: List[str]
+    number = 0
+    old_left = new_left = 0
+    seen_hunk = False
+    new_lines = []  # type: List[Tuple[int, str, bool]]
+    for line in lines[hunk:]:
+        if not line and seen_hunk and old_left == new_left == 0:
+            # Git may separate commits with an empty line after the final hunk.
+            continue
+        if line.startswith('@@'):
+            if seen_hunk and (old_left or new_left):
+                raise InputError('malformed hunk')
+            match = re.match(r'\A@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@', line)
+            if not match:
+                raise InputError('bad hunk header')
+            old_left = int(match.group(1) if match.group(1) is not None else '1')
+            new_left = int(match.group(3) if match.group(3) is not None else '1')
+            number = int(match.group(2))
+            seen_hunk = True
+        elif line.startswith('+'):
+            added.append ( (number, line[1:]) )
+            new_lines.append((number, line[1:], True))
+            number += 1
+            new_left -= 1
+        elif line.startswith('-'):
+            removed.append(line[1:])
+            old_left -= 1
+        elif not line or line.startswith(' '):
+            new_lines.append((number, line[1:] if line.startswith(' ') else '', False))
+            number += 1
+            old_left -= 1
+            new_left -= 1
+        elif not line.startswith('\\'):
+            raise InputError('malformed hunk')
+        if old_left < 0 or new_left < 0:
+            raise InputError('malformed hunk')
+    if seen_hunk and (old_left or new_left):
+        raise InputError('malformed hunk')
+    if not seen_hunk and not content_unreadable and plus is not None and minus is not None:
+        raise InputError('content diff has no hunk')
+    return FileDiff(path, True, new, deleted, added, removed, aliases, content_unreadable, tuple(new_lines))
+
+
+def _files(lines: List[str]) -> List[FileDiff]:
+    starts = []  # type: List[int]
+    seen_hunk = False
+    old_left = new_left = 0
+    in_hunk = False
+    for i, line in enumerate(lines):
+        if line.startswith(('diff ', 'Only in ')):
+            starts.append(i)
+            seen_hunk = in_hunk = False
+            continue
+        if in_hunk and old_left <= 0 and new_left <= 0:
+            in_hunk = False
+        if (not in_hunk and line.startswith('--- ') and i + 1 < len(lines)
+                and lines[i + 1].startswith('+++ ') and (not starts or seen_hunk)):
+            starts.append(i)
+            seen_hunk = False
+        match = re.match(r'\A@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@', line)
+        if match:
+            old_left = int(match.group(1) if match.group(1) is not None else '1')
+            new_left = int(match.group(2) if match.group(2) is not None else '1')
+            seen_hunk = in_hunk = True
+        elif in_hunk:
+            if line.startswith('-'):
+                old_left -= 1
+            elif line.startswith('+'):
+                new_left -= 1
+            elif not line or line.startswith(' '):
+                old_left -= 1
+                new_left -= 1
+    return [_file(lines[start:starts[index + 1] if index + 1 < len(starts) else len(lines)]) for index, start in enumerate(starts)]
+
+
+def parse_history(text: str) -> List[Commit]:
+    lines = text.split('\n')
+    if lines[-1] == '':
+        lines.pop()
+    lines = [line[:-1] if line.endswith('\r') else line for line in lines]
+    if not any(line.strip() for line in lines):
+        raise InputError('input is empty')
+    starts = [i for i, line in enumerate(lines) if re.match(r'\Acommit (?:[0-9a-f]{40}|[0-9a-f]{64})(?: .*)?\Z', line)]
+    if starts:
+        if any(line.strip() for line in lines[:starts[0]]):
+            raise InputError('text before the first commit line')
+        commits = []
+        for i, start in enumerate(starts):
+            header = lines[start][7:]
+            commit_hash = header.split(' ', 1)[0]
+            marker = re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64}) parents:((?:[0-9a-f]{40}|[0-9a-f]{64})(?: (?:[0-9a-f]{40}|[0-9a-f]{64}))*)?', header)
+            parents = tuple(marker.group(1).split()) if marker and marker.group(1) else (() if marker else None)
+            commits.append(Commit(commit_hash, _files(lines[start + 1:starts[i + 1] if i + 1 < len(starts) else len(lines)]), parents))
+        return commits
+    files = _files(lines)
+    if files:
+        return [Commit('no-commit', files)]
+    raise InputError('input has no commits or diffs')
