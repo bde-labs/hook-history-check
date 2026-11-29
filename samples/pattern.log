@@ -1,0 +1,58 @@
+commit 1111111111111111111111111111111111111111 parents:
+Author: Sample Dev <sample-contact>
+Date:   Mon Nov 2 10:00:00 2026 +0000
+
+    add ci helper
+
+diff --git a/.ci-ab12cd.sh b/.ci-ab12cd.sh
+new file mode 100755
+index 0000000..3333333
+--- /dev/null
++++ b/.ci-ab12cd.sh
+@@ -0,0 +1,2 @@
++#!/bin/sh
++echo sample
+commit 2222222222222222222222222222222222222222 parents:1111111111111111111111111111111111111111
+Author: Sample Dev <sample-contact>
+Date:   Mon Nov 2 10:00:00 2026 +0000
+
+    wire helper
+
+diff --git a/package.json b/package.json
+index 1111111..2222222 100644
+--- a/package.json
++++ b/package.json
+@@ -4,3 +4,4 @@
+   "scripts": {
+     "test": "node --test",
++    "postinstall": "sh ./.ci-ab12cd.sh",
+     "lint": "eslint ."
+commit 3333333333333333333333333333333333333333 parents:2222222222222222222222222222222222222222
+Author: Sample Dev <sample-contact>
+Date:   Mon Nov 2 10:00:00 2026 +0000
+
+    restore package.json
+
+diff --git a/package.json b/package.json
+index 1111111..2222222 100644
+--- a/package.json
++++ b/package.json
+@@ -4,4 +4,3 @@
+   "scripts": {
+     "test": "node --test",
+-    "postinstall": "sh ./.ci-ab12cd.sh",
+     "lint": "eslint ."
+commit 4444444444444444444444444444444444444444 parents:3333333333333333333333333333333333333333
+Author: Sample Dev <sample-contact>
+Date:   Mon Nov 2 10:00:00 2026 +0000
+
+    remove helper
+
+diff --git a/.ci-ab12cd.sh b/.ci-ab12cd.sh
+deleted file mode 100755
+index 3333333..0000000
+--- a/.ci-ab12cd.sh
++++ /dev/null
+@@ -1,2 +0,0 @@
+-#!/bin/sh
+-echo sample
