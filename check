@@ -1,0 +1,12 @@
+#!/bin/bash
+set -e
+cd "$(dirname "$0")"
+python3 -B -m unittest discover -s tests -t . -v
+python3 -B -m hook_history_check samples/clean.log
+set +e
+python3 -B -m hook_history_check samples/pattern.log
+rc=$?
+set -e
+if [ "$rc" -ne 1 ]; then
+    exit 1
+fi
