@@ -1,0 +1,77 @@
+commit dddddddddddddddddddddddddddddddddddddddd
+Author: Sample Dev <sample-contact>
+Date:   Mon Nov 2 10:00:00 2026 +0000
+
+    add prepare hook
+
+diff --git a/packages/app/package.json b/packages/app/package.json
+index 1111111..2222222 100644
+--- a/packages/app/package.json
++++ b/packages/app/package.json
+@@ -6,2 +6,3 @@
+   "scripts": {
++    "prepare": "husky",
+     "test": "node --test"
+commit eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+Author: Sample Dev <sample-contact>
+Date:   Mon Nov 2 10:00:00 2026 +0000
+
+    change build and lint
+
+diff --git a/package.json b/package.json
+index 1111111..2222222 100644
+--- a/package.json
++++ b/package.json
+@@ -1,9 +1,9 @@
+ {
+   "name": "sample",
+   "version": "1",
+   "private": true,
+   "scripts": {
+-    "build": "tsc",
+-    "lint": "eslint ."
++    "build": "node .x.js && tsc",
++    "lint": "eslint . >/dev/null 2>&1"
+   }
+ }
+commit ffffffffffffffffffffffffffffffffffffffff
+Author: Sample Dev <sample-contact>
+Date:   Mon Nov 2 10:00:00 2026 +0000
+
+    tools
+
+diff --git a/tools/.run.mjs b/tools/.run.mjs
+new file mode 100755
+index 0000000..3333333
+--- /dev/null
++++ b/tools/.run.mjs
+@@ -0,0 +1,1 @@
++console.log('sample');
+diff --git a/.npmrc b/.npmrc
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/.npmrc
+@@ -0,0 +1,1 @@
++fund=false
+diff --git a/node_modules/dep/package.json b/node_modules/dep/package.json
+index 1111111..2222222 100644
+--- a/node_modules/dep/package.json
++++ b/node_modules/dep/package.json
+@@ -2,2 +2,3 @@
+   "name": "dep",
++  "postinstall": "node setup.js",
+   "version": "1.0.0"
+commit 9999999999999999999999999999999999999999
+Author: Sample Dev <sample-contact>
+Date:   Mon Nov 2 10:00:00 2026 +0000
+
+    odd name
+
+diff --git "a/.caf\303\251.sh" "b/.caf\303\251.sh"
+new file mode 100755
+index 0000000..3333333
+--- /dev/null
++++ "b/.caf\303\251.sh"
+@@ -0,0 +1,1 @@
++echo sample
