@@ -52,10 +52,10 @@ def _empty_blob_index_kind(line: str) -> Optional[str]:
     old_hash, new_hash = match.group(1), match.group(2)
 
     def is_zero(value: str) -> bool:
-        return len(value) >= 7 and all(ch == '0' for ch in value)
+        return len(value) >= 4 and all(ch == '0' for ch in value)
 
     def is_empty(value: str) -> bool:
-        return len(value) >= 7 and (EMPTY_BLOB_SHA1.startswith(value) or EMPTY_BLOB_SHA256.startswith(value))
+        return len(value) >= 4 and (EMPTY_BLOB_SHA1.startswith(value) or EMPTY_BLOB_SHA256.startswith(value))
 
     if is_zero(old_hash) and is_empty(new_hash):
         return 'new'

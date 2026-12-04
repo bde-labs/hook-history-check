@@ -3034,6 +3034,172 @@ def _has_active_shell_substitution(
     return False
 
 
+_COMPOUND_CLOSERS = {'{': '}', 'if': 'fi', 'case': 'esac', 'for': 'done', 'while': 'done',
+                     'until': 'done', 'select': 'done'}
+_COMMAND_PREFIX_WORDS = {'then', 'do', 'else', 'elif', '!', 'time', '{', 'if', 'while', 'until'}
+_WORD_END = ' \t\n;&|()<>'
+_WORD_QUOTES = '"\'`$\\'
+
+
+def _shell_list_items(command: str, ansi_c: bool = True,
+                      heredocs_removed: bool = False) -> Optional[List[Tuple[int, int]]]:
+    """Split a shell command into list items (pipelines) at outer ;, &, &&, ||, and newline.
+
+    A single | or |& stays inside its pipeline, because the stages share data,
+    and a newline after | or |& continues that pipeline. Text inside quotes,
+    $(...), (...), ${...}, backquotes, and compound commands ({ ...; },
+    if/fi, case/esac, for/while/until/select ... done) is never split.
+    Return None when the scan is unsure (unbalanced text or an unquoted
+    heredoc whose body is still inline), so the caller can treat the whole
+    command as one item.
+    """
+    n = len(command)
+    items: List[Tuple[int, int]] = []
+    stack: List[str] = []
+    start = i = 0
+    pipe_open = False
+    command_start = True
+    while i < n:
+        ch = command[i]
+        mode = stack[-1] if stack else 'code'
+        if pipe_open and not stack:
+            # After | or |&, blank lines and comments continue the pipeline:
+            # the next command is still a stage of the same pipeline.
+            if ch in ' \t\n':
+                i += 1
+                continue
+            if ch != '#':
+                pipe_open = False
+        if mode == 'squote':
+            if ch == "'":
+                stack.pop()
+            i += 1
+            continue
+        if mode in ('dquote', 'bquote', 'ansic'):
+            if ch == '\\':
+                i += 2
+                continue
+            if mode == 'dquote' and ch == '"':
+                stack.pop()
+            elif mode == 'bquote' and ch == '`':
+                stack.pop()
+            elif mode == 'ansic' and ch == "'":
+                stack.pop()
+            elif mode == 'dquote' and ch == '$' and i + 1 < n and command[i + 1] in '({':
+                stack.append('paren' if command[i + 1] == '(' else 'brace')
+                command_start = command[i + 1] == '('
+                i += 1
+            elif mode == 'dquote' and ch == '`':
+                stack.append('bquote')
+            i += 1
+            continue
+        # Code context: top level, (...), $(...), ${...}, or a compound command.
+        if ch in ' \t':
+            i += 1
+            continue
+        if ch == '\\':
+            command_start = False
+            i += 2
+            continue
+        if ch == '#' and mode != 'brace' and (i == 0 or command[i - 1] in ' \t\n;&|()'):
+            nl = command.find('\n', i)
+            i = n if nl < 0 else nl
+            continue
+        if ch == '<' and command.startswith('<<', i) and not command.startswith('<<<', i):
+            if not heredocs_removed:
+                return None
+            i += 2
+            command_start = False
+            continue
+        if mode != 'brace' and ch not in _WORD_END + _WORD_QUOTES and (i == 0 or command[i - 1] in _WORD_END):
+            end = i
+            while end < n and command[end] not in _WORD_END + _WORD_QUOTES:
+                end += 1
+            if end < n and command[end] in _WORD_QUOTES:
+                # A quote, escape, or expansion follows: not a reserved word.
+                command_start = False
+                i = end
+                continue
+            word = command[i:end]
+            if command_start and word in _COMPOUND_CLOSERS:
+                stack.append(word)
+            elif command_start and word in _COMPOUND_CLOSERS.values():
+                if not stack or _COMPOUND_CLOSERS.get(stack[-1]) != word:
+                    return None
+                stack.pop()
+            elif word == 'esac' and mode == 'case':
+                stack.pop()
+            command_start = command_start and word in _COMMAND_PREFIX_WORDS
+            i = end
+            continue
+        if ch == "'":
+            stack.append('squote')
+        elif ch == '"':
+            stack.append('dquote')
+        elif ch == '`':
+            stack.append('bquote')
+        elif ch == '$' and i + 1 < n and command[i + 1] == "'" and ansi_c:
+            stack.append('ansic')
+            i += 1
+        elif ch == '$' and i + 1 < n and command[i + 1] == '{':
+            stack.append('brace')
+            i += 1
+        elif ch == '$' and i + 1 < n and command[i + 1] == '(':
+            stack.append('paren')
+            i += 2
+            command_start = True
+            continue
+        elif ch == '(':
+            stack.append('paren')
+            i += 1
+            command_start = True
+            continue
+        elif ch == ')':
+            if mode == 'case':
+                # The end of a case pattern; a command follows.
+                i += 1
+                command_start = True
+                continue
+            if mode != 'paren':
+                return None
+            stack.pop()
+        elif ch == '}' and mode == 'brace':
+            stack.pop()
+        elif ch in ';\n&|':
+            command_start = True
+            if ch == '|' and i + 1 < n and command[i + 1] == '|':
+                if not stack:
+                    items.append((start, i))
+                    start = i + 2
+                i += 2
+                continue
+            if ch == '&' and i + 1 < n and command[i + 1] == '&':
+                if not stack:
+                    items.append((start, i))
+                    start = i + 2
+                i += 2
+                continue
+            if ch == '|':
+                # A single | or |& joins pipeline stages.
+                if not stack:
+                    pipe_open = True
+                if i + 1 < n and command[i + 1] == '&':
+                    i += 1
+            elif ch == '&' and ((i and command[i - 1] in '<>') or (i + 1 < n and command[i + 1] == '>')):
+                command_start = False
+            elif not stack:
+                items.append((start, i))
+                start = i + 1
+            i += 1
+            continue
+        command_start = False
+        i += 1
+    if stack:
+        return None
+    items.append((start, n))
+    return items
+
+
 def _dot_script_signal_command(
         raw_command: str, ansi_c: bool = True, force_param_dq_squote: bool = False):
     """Analyze a decoded shell command string for dot-script execution under bash or POSIX sh rules."""
@@ -3045,6 +3211,22 @@ def _dot_script_signal_command(
         if ('\\\n' in raw_command or ('<<' in raw_command and '\n' in raw_command))
         else raw_command
     )
+    # Correlate dot-script text with substitutions, interpreters, pipes and
+    # redirections only inside one pipeline. Analyze each outer list item on
+    # its own, so an unrelated item cannot make another one uncertain.
+    items = _shell_list_items(unwrapped, ansi_c=ansi_c)
+    if items is not None and len(items) > 1:
+        uncertain = False
+        for first, last in items:
+            item = unwrapped[first:last]
+            if not item.strip():
+                continue
+            result = _dot_script_signal_command(
+                item, ansi_c=ansi_c, force_param_dq_squote=force_param_dq_squote)
+            if result is True:
+                return True
+            uncertain |= result is None
+        return None if uncertain else False
     if (_has_active_shell_substitution(unwrapped, ansi_c=ansi_c, force_param_dq_squote=force_param_dq_squote)
             and _text_has_dot_script(unwrapped, ansi_c=ansi_c)):
         return None
