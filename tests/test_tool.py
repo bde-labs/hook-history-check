@@ -49,6 +49,54 @@ class ToolTests(unittest.TestCase):
             with self.subTest(reformatted_key=key):
                 self.assertNotIn('hook-added', findings(reformatted))
 
+    def test_dot_script_uncertainty_scoped_to_one_pipeline(self) -> None:
+        def kinds(command: str) -> List[str]:
+            return findings('+{"scripts":{"test":' + json.dumps(command) + '}}')
+        # A substitution, interpreter, or pipe in another list item cannot
+        # reach a dot filename that is only printed.
+        for command in ('echo $(date); echo .hidden.js', 'echo `date`; echo .hidden.js',
+                        'echo $(date) && echo .hidden.js', 'echo $(date) || echo .hidden.js',
+                        'echo $(date)\necho .hidden.js',
+                        'node app.js; printf %s .hidden.js | cat',
+                        'node app.js\nprintf %s .hidden.js | cat',
+                        'node app.js && printf %s .hidden.js | cat',
+                        'node app.js & printf %s .hidden.js | cat',
+                        'node app.js 2>&1; printf %s .hidden.js | cat',
+                        'node app.js &> log; printf %s .hidden.js | cat',
+                        'node < app.js; echo .hidden.js',
+                        'echo $(date); echo "<<" .hidden.js', "echo $(date); echo '<<' .hidden.js",
+                        'echo $(date); echo \\<< .hidden.js',
+                        '{ echo $(date); }; echo .hidden.js',
+                        'if true; then node app.js; fi; printf %s .hidden.js | cat'):
+            with self.subTest(separate_items=command):
+                self.assertEqual(kinds(command), [])
+        # Inside one pipeline or one nested group, the signals still combine.
+        for command in ('echo $(date) .hidden.js', 'echo $(cat .hidden.js); true',
+                        'f=$(echo .hidden.js); node $f', 'printf %s .hidden.js | node',
+                        'cat .hidden.js | $(echo node)', 'printf ". ./.x.sh" | $(echo sh)',
+                        'node app.js |& cat .hidden.js', 'node < .hidden.js',
+                        'echo "$(echo "a;b") .hidden.js"', '(echo $(date); echo .hidden.js)',
+                        '( printf %s .hidden.js; true ) | node',
+                        'f=.hidden.js; cat $f | node',
+                        'echo $(date); cat <<EOF | node\n.hidden.js\nEOF',
+                        "case x in a) echo $(date) .hidden.js;; esac",
+                        'printf %s .hidden.js |\n node', 'printf %s .hidden.js |&\n node',
+                        'printf %s .hidden.js |\n\n  node', 'printf %s .hidden.js | # stage\n node',
+                        'cat .hidden.js |\n $(echo node)',
+                        '{ true; cat .hidden.js; } | node', '{ true\ncat .hidden.js\n} | node',
+                        'if true; then cat .hidden.js; fi | node',
+                        'if true\nthen\ncat .hidden.js\nfi | node',
+                        'while true\ndo\ncat .hidden.js\ndone | node',
+                        'for f in a; do cat .hidden.js; done | node',
+                        'case x in a) cat .hidden.js;; esac | node'):
+            with self.subTest(same_pipeline=command):
+                self.assertIn('unreadable-diff', kinds(command))
+        # A direct run in a later item is still reported as hidden-run.
+        for command in ('echo $(date); node .hidden.js', 'echo `date` && ./.hidden.sh',
+                        'node app.js | cat; node .hidden.js'):
+            with self.subTest(direct=command):
+                self.assertIn('hidden-run', kinds(command))
+
     def test_dot_script_requires_script_scope_and_execution(self) -> None:
         self.assertNotIn('hidden-run', findings('+{"homepage":"https://example.com/.hidden.js"}'))
         for command in ('echo .hidden.js', 'cat .hidden.js', 'curl https://example.com/.hidden.js'):
@@ -1712,6 +1760,29 @@ class ToolTests(unittest.TestCase):
                 self.assertEqual(len(commits), 1)
                 self.assertEqual(len(commits[0].files), 1)
                 self.assertTrue(commits[0].files[0].readable)
+
+    def test_empty_blob_index_accepts_four_char_abbreviations(self) -> None:
+        # git log -p --abbrev=4 (or core.abbrev=4) prints 'index 0000..e69d'.
+        for metadata_only in (
+            'diff --git a/empty.txt b/empty.txt\nnew file mode 100644\nindex 0000..e69d\n',
+            'diff --git a/empty.txt b/empty.txt\ndeleted file mode 100644\nindex e69d..0000\n',
+            'diff --git a/empty.txt b/empty.txt\nnew file mode 100644\nindex 00000..e69de\n',
+            'diff --git a/empty.txt b/empty.txt\nnew file mode 100644\nindex 0000..473a\n',
+        ):
+            with self.subTest(metadata_only=metadata_only):
+                files = parse_history(metadata_only)[0].files
+                self.assertEqual(len(files), 1)
+                self.assertTrue(files[0].readable)
+        # The empty-blob prefix check stays: a non-empty blob or a too-short
+        # hash still needs a hunk.
+        for truncated in (
+            'diff --git a/x.txt b/x.txt\nnew file mode 100644\nindex 0000..1234\n',
+            'diff --git a/x.txt b/x.txt\nnew file mode 100644\nindex 000..e69\n',
+            'diff --git a/x.txt b/x.txt\ndeleted file mode 100644\nindex e69d..0001\n',
+        ):
+            with self.subTest(truncated=truncated):
+                with self.assertRaises(InputError):
+                    parse_history(truncated)
 
     def test_patchless_merge_commits_reported_as_unreadable(self) -> None:
         p1, p2, merge_hash = '1' * 40, '2' * 40, '3' * 40
