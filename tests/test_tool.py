@@ -67,7 +67,25 @@ class ToolTests(unittest.TestCase):
                         'echo $(date); echo "<<" .hidden.js', "echo $(date); echo '<<' .hidden.js",
                         'echo $(date); echo \\<< .hidden.js',
                         '{ echo $(date); }; echo .hidden.js',
-                        'if true; then node app.js; fi; printf %s .hidden.js | cat'):
+                        'if true; then node app.js; fi; printf %s .hidden.js | cat',
+                        # Arithmetic shifts are not heredocs.
+                        'echo $((1 << 2)); echo .hidden.js',
+                        'echo "$((1 << 2))"; echo .hidden.js',
+                        'echo $(( (1 << 2) + $(date) )); echo .hidden.js',
+                        # An esac argument does not close the case.
+                        'case x in x) echo esac .hidden.js;; esac; echo $(date)',
+                        'case x in x) echo in esac .hidden.js;; esac; echo $(date)',
+                        'case x in esac; echo $(date); echo .hidden.js',
+                        'case x in\n esac; echo $(date); echo .hidden.js',
+                        'case x in # comment\n esac; echo $(date); echo .hidden.js',
+                        # A selector word named in or esac is consumed before the in delimiter.
+                        'case in in esac; echo $(date); echo .hidden.js',
+                        'case in\n in\n esac; echo $(date); echo .hidden.js',
+                        'case in in in) echo esac .hidden.js;; esac; echo $(date)',
+                        'case "in" in esac; echo $(date); echo .hidden.js',
+                        'case \\in in esac; echo $(date); echo .hidden.js',
+                        'case esac in esac; echo $(date); echo .hidden.js',
+                        'case $(case in in esac) in esac; echo $(date); echo .hidden.js'):
             with self.subTest(separate_items=command):
                 self.assertEqual(kinds(command), [])
         # Inside one pipeline or one nested group, the signals still combine.
@@ -88,7 +106,9 @@ class ToolTests(unittest.TestCase):
                         'if true\nthen\ncat .hidden.js\nfi | node',
                         'while true\ndo\ncat .hidden.js\ndone | node',
                         'for f in a; do cat .hidden.js; done | node',
-                        'case x in a) cat .hidden.js;; esac | node'):
+                        'case x in a) cat .hidden.js;; esac | node',
+                        'echo $((1 << 2)) .hidden.js $(date)',
+                        'case x in x) echo esac .hidden.js $(date);; esac; true'):
             with self.subTest(same_pipeline=command):
                 self.assertIn('unreadable-diff', kinds(command))
         # A direct run in a later item is still reported as hidden-run.
