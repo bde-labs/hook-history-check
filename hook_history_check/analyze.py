@@ -3049,6 +3049,8 @@ def _shell_list_items(command: str, ansi_c: bool = True,
     and a newline after | or |& continues that pipeline. Text inside quotes,
     $(...), (...), ${...}, backquotes, and compound commands ({ ...; },
     if/fi, case/esac, for/while/until/select ... done) is never split.
+    Inside $((...)), << is an arithmetic shift, not a heredoc. An esac word
+    closes a case only in command position or right after the case's in.
     Return None when the scan is unsure (unbalanced text or an unquoted
     heredoc whose body is still inline), so the caller can treat the whole
     command as one item.
@@ -3059,6 +3061,7 @@ def _shell_list_items(command: str, ansi_c: bool = True,
     start = i = 0
     pipe_open = False
     command_start = True
+    case_states: List[str] = []
     while i < n:
         ch = command[i]
         mode = stack[-1] if stack else 'code'
@@ -3075,6 +3078,48 @@ def _shell_list_items(command: str, ansi_c: bool = True,
                 stack.pop()
             i += 1
             continue
+        if mode in ('arith', 'arith_paren'):
+            # Arithmetic expansion: << and >> are shifts. A newline may hide a
+            # heredoc body in a command substitution that only looks like
+            # $((, so stay conservative there.
+            if ch == '\n':
+                return None
+            if ch == '\\':
+                i += 2
+            elif ch == "'":
+                stack.append('squote')
+                i += 1
+            elif ch == '"':
+                stack.append('dquote')
+                i += 1
+            elif ch == '`':
+                stack.append('bquote')
+                i += 1
+            elif command.startswith('$((', i):
+                stack.append('arith')
+                i += 3
+            elif command.startswith('$(', i):
+                stack.append('paren')
+                command_start = True
+                i += 2
+            elif command.startswith('${', i):
+                stack.append('brace')
+                i += 2
+            elif ch == '(':
+                stack.append('arith_paren')
+                i += 1
+            elif ch == ')':
+                if mode == 'arith_paren':
+                    stack.pop()
+                    i += 1
+                elif command.startswith('))', i):
+                    stack.pop()
+                    i += 2
+                else:
+                    return None
+            else:
+                i += 1
+            continue
         if mode in ('dquote', 'bquote', 'ansic'):
             if ch == '\\':
                 i += 2
@@ -3085,6 +3130,9 @@ def _shell_list_items(command: str, ansi_c: bool = True,
                 stack.pop()
             elif mode == 'ansic' and ch == "'":
                 stack.pop()
+            elif mode == 'dquote' and command.startswith('$((', i):
+                stack.append('arith')
+                i += 2
             elif mode == 'dquote' and ch == '$' and i + 1 < n and command[i + 1] in '({':
                 stack.append('paren' if command[i + 1] == '(' else 'brace')
                 command_start = command[i + 1] == '('
@@ -3098,6 +3146,14 @@ def _shell_list_items(command: str, ansi_c: bool = True,
             i += 1
             continue
         if ch == '\\':
+            if i + 1 < n and command[i + 1] == '\n':
+                i += 2
+                continue
+            if mode == 'case':
+                if case_states[-1] == 'need_word':
+                    case_states[-1] = 'need_in'
+                elif case_states[-1] == 'after_in':
+                    case_states[-1] = 'body'
             command_start = False
             i += 2
             continue
@@ -3108,6 +3164,8 @@ def _shell_list_items(command: str, ansi_c: bool = True,
         if ch == '<' and command.startswith('<<', i) and not command.startswith('<<<', i):
             if not heredocs_removed:
                 return None
+            if mode == 'case' and case_states[-1] == 'after_in':
+                case_states[-1] = 'body'
             i += 2
             command_start = False
             continue
@@ -3117,21 +3175,48 @@ def _shell_list_items(command: str, ansi_c: bool = True,
                 end += 1
             if end < n and command[end] in _WORD_QUOTES:
                 # A quote, escape, or expansion follows: not a reserved word.
+                if mode == 'case':
+                    if case_states[-1] == 'need_word':
+                        case_states[-1] = 'need_in'
+                    elif case_states[-1] == 'after_in':
+                        case_states[-1] = 'body'
                 command_start = False
                 i = end
                 continue
             word = command[i:end]
             if command_start and word in _COMPOUND_CLOSERS:
+                if mode == 'case' and case_states[-1] == 'after_in':
+                    case_states[-1] = 'body'
                 stack.append(word)
+                if word == 'case':
+                    case_states.append('need_word')
             elif command_start and word in _COMPOUND_CLOSERS.values():
                 if not stack or _COMPOUND_CLOSERS.get(stack[-1]) != word:
                     return None
+                if stack.pop() == 'case':
+                    case_states.pop()
+            elif word == 'esac' and mode == 'case' and case_states[-1] == 'after_in':
+                # An empty case: esac right after the case's in.
                 stack.pop()
-            elif word == 'esac' and mode == 'case':
-                stack.pop()
+                case_states.pop()
+            elif word == 'in' and mode == 'case' and case_states[-1] == 'need_in':
+                case_states[-1] = 'after_in'
+                command_start = False
+                i = end
+                continue
+            elif mode == 'case':
+                if case_states[-1] == 'need_word':
+                    case_states[-1] = 'need_in'
+                elif case_states[-1] == 'after_in':
+                    case_states[-1] = 'body'
             command_start = command_start and word in _COMMAND_PREFIX_WORDS
             i = end
             continue
+        if mode == 'case' and ch in '\'"`$(':
+            if case_states[-1] == 'need_word':
+                case_states[-1] = 'need_in'
+            elif case_states[-1] == 'after_in':
+                case_states[-1] = 'body'
         if ch == "'":
             stack.append('squote')
         elif ch == '"':
@@ -3144,6 +3229,10 @@ def _shell_list_items(command: str, ansi_c: bool = True,
         elif ch == '$' and i + 1 < n and command[i + 1] == '{':
             stack.append('brace')
             i += 1
+        elif command.startswith('$((', i):
+            stack.append('arith')
+            i += 3
+            continue
         elif ch == '$' and i + 1 < n and command[i + 1] == '(':
             stack.append('paren')
             i += 2
@@ -3157,6 +3246,8 @@ def _shell_list_items(command: str, ansi_c: bool = True,
         elif ch == ')':
             if mode == 'case':
                 # The end of a case pattern; a command follows.
+                if case_states[-1] == 'after_in':
+                    case_states[-1] = 'body'
                 i += 1
                 command_start = True
                 continue
@@ -3166,6 +3257,8 @@ def _shell_list_items(command: str, ansi_c: bool = True,
         elif ch == '}' and mode == 'brace':
             stack.pop()
         elif ch in ';\n&|':
+            if ch != '\n' and mode == 'case' and case_states[-1] in ('need_in', 'after_in'):
+                case_states[-1] = 'body'
             command_start = True
             if ch == '|' and i + 1 < n and command[i + 1] == '|':
                 if not stack:
