@@ -1,5 +1,44 @@
 # Hook history check
 
+Find npm install hooks and hidden dot-named scripts that a commit added, even when a later commit removed them again.
+
+[![Checks](https://github.com/bde-labs/hook-history-check/actions/workflows/checks.yml/badge.svg)](https://github.com/bde-labs/hook-history-check/actions/workflows/checks.yml) ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue) ![Zero Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![MIT License](https://img.shields.io/badge/license-MIT-green)
+
+## Quickstart
+
+```sh
+# Run once without installing
+uvx --from git+https://github.com/bde-labs/hook-history-check hook-history-check history.log
+
+# Or install the command
+pipx install git+https://github.com/bde-labs/hook-history-check
+
+# Or run from a clone
+git clone https://github.com/bde-labs/hook-history-check.git && cd hook-history-check
+python3 -B -m hook_history_check samples/clean.log
+bash check    # unit tests plus the sample runs
+```
+
+A clean sample (exit 0):
+
+```console
+$ python3 -B -m hook_history_check samples/clean.log
+no install-hook signals
+```
+
+A sample with findings (exit 1):
+
+```console
+$ python3 -B -m hook_history_check samples/pattern.log
+2222222222222222222222222222222222222222: hook-added: package.json:6: added "postinstall" line
+2222222222222222222222222222222222222222: hidden-run: package.json:6: added line runs a dot-named local file
+2222222222222222222222222222222222222222: transient: hook-added package.json:6 was removed again in 3333333333333333333333333333333333333333
+...
+summary: 6 findings in 4 commits
+```
+
+## Details
+
 Run `python3 -B -m hook_history_check FILE` from this directory. Use `-` for standard input. The input is a `git log -p --reverse` history or a unified diff. The tool reads only the history supplied, and never runs git, npm, or scripts. Samples are synthetic only.
 
 To identify removals in descendant commits and inspect merge commits, include parent IDs and merge diffs with `git log -p --reverse --diff-merges=first-parent --format='commit %H parents:%P'` (or `-m`). A history without parent IDs still reports additions, but cannot prove transient removals. Supply intermediate commits so the tool can establish their ancestry.
@@ -16,3 +55,7 @@ A hunkless Git block for an empty file is accepted when its `index` line pairs a
 In a standard unified diff, an epoch timestamp is treated as a missing file, as used by `diff -N`. A real file with that timestamp can be mistaken for a new or deleted file. For recursive diffs, matching path suffixes are used to align old and new directory roots. Recursive `Only in` entries are reported as unreadable because they do not contain file contents. A headerless add or delete with `/dev/null` and an `a/` or `b/` path has an ambiguous prefix; matches that depend on removing it are reported as possible removals.
 
 Exit codes: 0 means no signals, 1 means findings, and 2 means an input or usage error.
+
+## Contributing
+
+Bug reports and false-positive or false-negative cases are welcome. Open an issue at https://github.com/bde-labs/hook-history-check/issues. For questions and ideas, use https://github.com/bde-labs/hook-history-check/discussions. Please use synthetic samples only.
